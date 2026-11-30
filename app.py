@@ -72,7 +72,39 @@ if db is None:
 
 def fmt(n):
     return f"{n:,.0f} ₫"
+import re
 
+
+def parse_money(s):
+    digits = re.sub(r"\D", "", str(s or ""))
+    return int(digits) if digits else 0
+
+
+def money_words(n):
+    parts = []
+    for unit, name in ((1_000_000_000, "tỷ"), (1_000_000, "triệu"), (1_000, "nghìn")):
+        if n >= unit:
+            parts.append(f"{n // unit} {name}")
+            n %= unit
+    if n:
+        parts.append(f"{n} đồng")
+    return " ".join(parts) if parts else "0 đồng"
+
+
+def _reformat_money(key):
+    v = parse_money(st.session_state.get(key, ""))
+    st.session_state[key] = f"{v:,}" if v else ""
+
+
+def money_input(label, key, default=0, container=st):
+    if key not in st.session_state:
+        st.session_state[key] = f"{default:,}" if default else ""
+    container.text_input(label, key=key, on_change=_reformat_money, args=(key,),
+                         placeholder="VD: 1,500,000")
+    value = parse_money(st.session_state[key])
+    if value:
+        container.caption(f"= {fmt(value)} ({money_words(value)})")
+    return value
 
 def load():
     return get_data(db)
@@ -138,21 +170,23 @@ with tab2:
                     st.error("Tên danh mục không được để trống.")
 
     with st.expander("Thêm giao dịch", expanded=df.empty):
-        with st.form("add_tx", clear_on_submit=True):
-            a, b, c = st.columns(3)
-            typ = a.selectbox("Loại", ["Chi", "Thu"])
-            cats = get_data(db, "category", typ)
-            cat = b.selectbox("Danh mục", cats) if cats else b.text_input("Danh mục mới")
-            day = c.date_input("Ngày", value=today)
-            amt = st.number_input("Số tiền (₫)", min_value=0, step=10000)
-            note = st.text_input("Ghi chú")
-            if st.form_submit_button("Lưu giao dịch"):
-                if amt <= 0 or not cat:
-                    st.error("Nhập số tiền lớn hơn 0 và chọn danh mục.")
-                else:
-                    add_cat(db, cat, typ)
-                    save_tx(db, day, typ, cat, amt, note, "Nhập tay")
-                    st.rerun()
+        n = st.session_state.get("tx_n", 0)
+        a, b, c = st.columns(3)
+        typ = a.selectbox("Loại", ["Chi", "Thu"], key=f"typ_add_{n}")
+        cats = get_data(db, "category", typ)
+        cat = (b.selectbox("Danh mục", cats, key=f"cat_add_{n}") if cats
+               else b.text_input("Danh mục mới", key=f"cat_new_{n}"))
+        day = c.date_input("Ngày", value=today, key=f"day_add_{n}")
+        amt = money_input("Số tiền (₫)", f"amt_add_{n}")
+        note = st.text_input("Ghi chú", key=f"note_add_{n}")
+        if st.button("Lưu giao dịch"):
+            if amt <= 0 or not cat:
+                st.error("Nhập số tiền lớn hơn 0 và chọn danh mục.")
+            else:
+                add_cat(db, cat, typ)
+                save_tx(db, day, typ, cat, amt, note, "Nhập tay")
+                st.session_state.tx_n = n + 1  # đổi key để xóa trắng các ô
+                st.rerun()
 
     with st.expander("Lọc và tìm giao dịch"):
         if not df.empty:
@@ -178,24 +212,32 @@ with tab2:
             with st.expander("Sửa hoặc xóa giao dịch"):
                 tid = st.selectbox("Chọn mã giao dịch", ids)
                 row = view[view["id"] == tid].iloc[0]
-                with st.form("edit_tx"):
-                    a, b, c = st.columns(3)
-                    et = a.selectbox("Loại", ["Chi", "Thu"], index=["Chi", "Thu"].index(row["type"]))
-                    ecats = get_data(db, "category", et)
-                    ec = b.selectbox("Danh mục", ecats, index=ecats.index(row["category"]) if row["category"] in ecats else 0) if ecats else b.text_input("Danh mục", row["category"])
-                    ed = c.date_input("Ngày", value=row["date"].date())
-                    ea = st.number_input("Số tiền (₫)", min_value=1, value=int(row["amount"]), step=10000)
-                    en = st.text_input("Ghi chú", row["note"] or "")
-                    x, y = st.columns(2)
-                    save = x.form_submit_button("Cập nhật")
-                    delete = y.form_submit_button("Xóa giao dịch")
-                    if save:
+                a, b, c = st.columns(3)
+                et = a.selectbox("Loại", ["Chi", "Thu"], index=["Chi", "Thu"].index(row["type"]),
+                                 key=f"et_{tid}")
+                ecats = get_data(db, "category", et)
+                ec = (b.selectbox("Danh mục", ecats,
+                                  index=ecats.index(row["category"]) if row["category"] in ecats else 0,
+                                  key=f"ec_{tid}")
+                      if ecats else b.text_input("Danh mục", row["category"], key=f"ec_{tid}"))
+                ed = c.date_input("Ngày", value=row["date"].date(), key=f"ed_{tid}")
+                ea = money_input("Số tiền (₫)", f"amt_edit_{tid}", default=int(row["amount"]))
+                en = st.text_input("Ghi chú", row["note"] or "", key=f"en_{tid}")
+                x, y = st.columns(2)
+                save = x.button("Cập nhật")
+                delete = y.button("Xóa giao dịch")
+                if save:
+                    if ea <= 0:
+                        st.error("Số tiền phải lớn hơn 0.")
+                    else:
                         add_cat(db, ec, et)
                         update_tx(db, tid, ed, et, ec, ea, en)
+                        st.session_state.pop(f"amt_edit_{tid}", None)
                         st.rerun()
-                    if delete:
-                        del_tx(db, tid)
-                        st.rerun()
+                if delete:
+                    del_tx(db, tid)
+                    st.session_state.pop(f"amt_edit_{tid}", None)
+                    st.rerun()
     else:
         st.info("Chưa có giao dịch.")
 
@@ -205,16 +247,20 @@ with tab3:
     if not cats:
         st.info("Thêm danh mục chi tiêu trước khi lập ngân sách.")
     else:
-        with st.form("budget"):
+            bn = st.session_state.get("bud_n", 0)
             a, b, c = st.columns(3)
-            bc = a.selectbox("Danh mục", cats)
-            bm = b.text_input("Tháng (YYYY-MM)", month_now)
-            ba = c.number_input("Ngân sách (₫)", min_value=1, step=100000)
-            if st.form_submit_button("Lưu ngân sách"):
+            bc = a.selectbox("Danh mục", cats, key=f"bc_{bn}")
+            bm = b.text_input("Tháng (YYYY-MM)", month_now, key=f"bm_{bn}")
+            ba = money_input("Ngân sách (₫)", f"ba_{bn}", container=c)
+            if st.button("Lưu ngân sách"):
                 try:
                     date.fromisoformat(bm + "-01")
-                    save_budget(db, bm, bc, ba)
-                    st.rerun()
+                    if ba <= 0:
+                        st.error("Ngân sách phải lớn hơn 0.")
+                    else:
+                        save_budget(db, bm, bc, ba)
+                        st.session_state.bud_n = bn + 1
+                        st.rerun()
                 except ValueError:
                     st.error("Tháng phải có dạng YYYY-MM.")
     budgets = get_budgets(db, month)
