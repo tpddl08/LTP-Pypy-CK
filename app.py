@@ -60,8 +60,6 @@ if "user_id" not in st.session_state:
                     st.session_state.username = user["username"]
                     st.rerun()
 
-    if db is None:
-        st.info("Chế độ thử không dùng database: tài khoản và dữ liệu chỉ tồn tại trong phiên này.")
     st.stop()
 
 with st.sidebar:
@@ -72,8 +70,6 @@ with st.sidebar:
 
 st.title("Quản lý chi tiêu cá nhân")
 st.caption("Ghi nhận, phân loại và theo dõi thu chi của bạn")
-if db is None:
-    st.info("Chế độ thử không dùng database: tài khoản và dữ liệu chỉ tồn tại trong phiên này")
 
 
 def fmt(n):
