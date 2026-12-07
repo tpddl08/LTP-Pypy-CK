@@ -1,10 +1,9 @@
 from pathlib import Path
 import os
+import sqlite3
 
 import pandas as pd
 import streamlit as st
-from sqlalchemy import create_engine, event, text
-from sqlalchemy.engine import URL
 
 
 @st.cache_resource
@@ -12,138 +11,207 @@ def get_engine():
     default = Path(__file__).resolve().with_name("database.db")
     path = Path(os.getenv("SQLITE_PATH", str(default))).expanduser().resolve()
     path.parent.mkdir(parents=True, exist_ok=True)
-    db = create_engine(URL.create("sqlite", database=str(path)), connect_args={"check_same_thread": False})
-
-    def setup(conn, _):
-        conn.execute("PRAGMA foreign_keys=ON")
-        conn.execute("PRAGMA busy_timeout=5000")
-        conn.execute("PRAGMA journal_mode=WAL")
-
-    event.listen(db, "connect", setup)
+    db = sqlite3.connect(path, check_same_thread=False)
+    db.execute("PRAGMA foreign_keys=ON")
+    db.execute("PRAGMA busy_timeout=5000")
+    db.execute("PRAGMA journal_mode=DELETE")
     return db
 
 
-def uid():
-    user_id = st.session_state.get("user_id")
-    if user_id is None:
-        raise RuntimeError("Cần đăng nhập để truy cập dữ liệu")
-    return user_id
+def _has_table(db, name):
+    return db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?", (name,)).fetchone()
 
 
-def _has_table(c, name):
-    return c.execute(text("SELECT 1 FROM sqlite_master WHERE type='table' AND name=:n"), {"n": name}).first()
+def _cols(db, name):
+    return {row[1] for row in db.execute(f"PRAGMA table_info({name})")}
 
 
-def _cols(c, name):
-    return {row[1] for row in c.exec_driver_sql(f"PRAGMA table_info({name})")}
+def _migrate_single_user(db):
+    db.execute("BEGIN IMMEDIATE")
+    try:
+        cats = []
+        txs = []
+        budgets = []
+        if _has_table(db, "category"):
+            cats = db.execute("SELECT MIN(id),name,type FROM category GROUP BY name,type").fetchall()
+        if _has_table(db, "tx"):
+            cols = _cols(db, "tx")
+            note = "note" if "note" in cols else "''"
+            source = "source" if "source" in cols else "''"
+            created = "created" if "created" in cols else "CURRENT_TIMESTAMP"
+            txs = db.execute(f"SELECT id,day,type,category,amount,{note},{source},{created} FROM tx").fetchall()
+        if _has_table(db, "budget"):
+            budgets = db.execute("SELECT MIN(id),month,category,SUM(amount) FROM budget GROUP BY month,category").fetchall()
 
+        db.execute("CREATE TABLE category_new (id INTEGER PRIMARY KEY, name TEXT NOT NULL, type TEXT NOT NULL CHECK(type IN ('Thu','Chi')), UNIQUE(name,type))")
+        db.execute("CREATE TABLE tx_new (id INTEGER PRIMARY KEY, day DATE NOT NULL, type TEXT NOT NULL CHECK(type IN ('Thu','Chi')), category TEXT NOT NULL, amount NUMERIC NOT NULL CHECK(amount > 0), note TEXT DEFAULT '', source TEXT DEFAULT '', created TEXT DEFAULT CURRENT_TIMESTAMP)")
+        db.execute("CREATE TABLE budget_new (id INTEGER PRIMARY KEY, month TEXT NOT NULL, category TEXT NOT NULL, amount NUMERIC NOT NULL CHECK(amount > 0), UNIQUE(month,category))")
+        db.executemany("INSERT INTO category_new(id,name,type) VALUES(?,?,?)", cats)
+        db.executemany("INSERT INTO tx_new(id,day,type,category,amount,note,source,created) VALUES(?,?,?,?,?,?,?,?)", txs)
+        db.executemany("INSERT INTO budget_new(id,month,category,amount) VALUES(?,?,?,?)", budgets)
 
-def _category(c):
-    c.execute(text("CREATE TABLE category (id INTEGER PRIMARY KEY, user_id INTEGER REFERENCES users(id) ON DELETE CASCADE, name TEXT NOT NULL, type TEXT NOT NULL CHECK(type IN ('Thu','Chi')))"))
-
-
-def _budget(c):
-    c.execute(text("CREATE TABLE budget (id INTEGER PRIMARY KEY, user_id INTEGER REFERENCES users(id) ON DELETE CASCADE, month TEXT NOT NULL, category TEXT NOT NULL, amount NUMERIC NOT NULL CHECK(amount > 0))"))
+        for name in ("tx", "budget", "category", "users"):
+            if _has_table(db, name):
+                db.execute(f"DROP TABLE {name}")
+        for name in ("category", "tx", "budget"):
+            db.execute(f"ALTER TABLE {name}_new RENAME TO {name}")
+        db.execute("CREATE INDEX IF NOT EXISTS tx_day ON tx(day)")
+        db.commit()
+    except Exception:
+        db.rollback()
+        raise
 
 
 def init_db(db):
-    with db.begin() as c:
-        c.execute(text("CREATE TABLE IF NOT EXISTS users (id INTEGER PRIMARY KEY, username TEXT NOT NULL UNIQUE, password_hash TEXT NOT NULL, created TEXT DEFAULT CURRENT_TIMESTAMP)"))
-
-        if not _has_table(c, "category"):
-            _category(c)
-        elif "user_id" not in _cols(c, "category"):
-            c.execute(text("ALTER TABLE category RENAME TO category_old"))
-            _category(c)
-            c.execute(text("INSERT INTO category(user_id,name,type) SELECT NULL,name,type FROM category_old"))
-            c.execute(text("DROP TABLE category_old"))
-
-        if not _has_table(c, "tx"):
-            c.execute(text("CREATE TABLE tx (id INTEGER PRIMARY KEY, user_id INTEGER REFERENCES users(id) ON DELETE CASCADE, day DATE NOT NULL, type TEXT NOT NULL CHECK(type IN ('Thu','Chi')), category TEXT NOT NULL, amount NUMERIC NOT NULL CHECK(amount > 0), note TEXT DEFAULT '', source TEXT DEFAULT 'Nhập tay', created TEXT DEFAULT CURRENT_TIMESTAMP)"))
-        elif "user_id" not in _cols(c, "tx"):
-            c.execute(text("ALTER TABLE tx ADD COLUMN user_id INTEGER REFERENCES users(id) ON DELETE CASCADE"))
-
-        if not _has_table(c, "budget"):
-            _budget(c)
-        elif "user_id" not in _cols(c, "budget"):
-            c.execute(text("ALTER TABLE budget RENAME TO budget_old"))
-            _budget(c)
-            c.execute(text("INSERT INTO budget(user_id,month,category,amount) SELECT NULL,month,category,amount FROM budget_old"))
-            c.execute(text("DROP TABLE budget_old"))
-
-        c.execute(text("CREATE UNIQUE INDEX IF NOT EXISTS category_user_name_type ON category(user_id,name,type)"))
-        c.execute(text("CREATE UNIQUE INDEX IF NOT EXISTS budget_user_month_category ON budget(user_id,month,category)"))
-        c.execute(text("CREATE INDEX IF NOT EXISTS tx_user_day ON tx(user_id,day)"))
+    tables = ("category", "tx", "budget")
+    if _has_table(db, "users") or any(_has_table(db, name) and "user_id" in _cols(db, name) for name in tables):
+        _migrate_single_user(db)
+    else:
+        with db:
+            db.execute("CREATE TABLE IF NOT EXISTS category (id INTEGER PRIMARY KEY, name TEXT NOT NULL, type TEXT NOT NULL CHECK(type IN ('Thu','Chi')), UNIQUE(name,type))")
+            db.execute("CREATE TABLE IF NOT EXISTS tx (id INTEGER PRIMARY KEY, day DATE NOT NULL, type TEXT NOT NULL CHECK(type IN ('Thu','Chi')), category TEXT NOT NULL, amount NUMERIC NOT NULL CHECK(amount > 0), note TEXT DEFAULT '', source TEXT DEFAULT '', created TEXT DEFAULT CURRENT_TIMESTAMP)")
+            db.execute("CREATE TABLE IF NOT EXISTS budget (id INTEGER PRIMARY KEY, month TEXT NOT NULL, category TEXT NOT NULL, amount NUMERIC NOT NULL CHECK(amount > 0), UNIQUE(month,category))")
+            db.execute("CREATE INDEX IF NOT EXISTS tx_day ON tx(day)")
+    seed_categories(db)
 
 
-def init_user_data(db, user_id):
+def seed_categories(db):
     names = [("Ăn uống", "Chi"), ("Di chuyển", "Chi"), ("Nhà ở", "Chi"),
              ("Hóa đơn", "Chi"), ("Mua sắm", "Chi"), ("Y tế", "Chi"),
              ("Giải trí", "Chi"), ("Khác", "Chi"), ("Lương", "Thu"),
              ("Thưởng", "Thu"), ("Đầu tư", "Thu"), ("Thu nhập khác", "Thu")]
-    with db.begin() as c:
-        for name, typ in names:
-            c.execute(text("INSERT INTO category(user_id,name,type) VALUES(:u,:n,:t) ON CONFLICT DO NOTHING"),
-                      {"u": user_id, "n": name, "t": typ})
+    with db:
+        db.executemany("INSERT INTO category(name,type) VALUES(?,?) ON CONFLICT DO NOTHING", names)
 
 
 def get_data(db, table="tx", typ=None):
-    user_id = uid()
-    with db.connect() as c:
-        if table == "category":
-            q = "SELECT name FROM category WHERE user_id=:u AND type=:t ORDER BY name"
-            return pd.read_sql(text(q), c, params={"u": user_id, "t": typ})["name"].tolist()
-        q = "SELECT id,day AS date,type,category,amount,note,source FROM tx WHERE user_id=:u ORDER BY day DESC,id DESC"
-        df = pd.read_sql(text(q), c, params={"u": user_id})
-        if not df.empty:
-            df["date"] = pd.to_datetime(df["date"], errors="coerce")
-            df["amount"] = pd.to_numeric(df["amount"])
-        return df
+    if table == "category":
+        return pd.read_sql("SELECT name FROM category WHERE type=? ORDER BY name", db, params=(typ,))["name"].tolist()
+    q = "SELECT id,day AS date,type,category,amount,note,source FROM tx ORDER BY day DESC,id DESC"
+    df = pd.read_sql(q, db)
+    if not df.empty:
+        df["date"] = pd.to_datetime(df["date"], errors="coerce")
+        df["amount"] = pd.to_numeric(df["amount"])
+    return df
 
 
 def get_months(db):
-    user_id = uid()
-    with db.connect() as c:
-        q = "SELECT DISTINCT strftime('%Y-%m',day) AS m FROM tx WHERE user_id=:u ORDER BY m DESC"
-        return pd.read_sql(text(q), c, params={"u": user_id})["m"].dropna().tolist()
+    q = "SELECT DISTINCT strftime('%Y-%m',day) AS m FROM tx ORDER BY m DESC"
+    return pd.read_sql(q, db)["m"].dropna().tolist()
+
+
+def get_backup(db):
+    txs = pd.read_sql("SELECT id,day AS date,type,category,amount,note,source,created FROM tx ORDER BY id", db)
+    cats = pd.read_sql("SELECT id,name AS category,type FROM category ORDER BY id", db)
+    budgets = pd.read_sql("SELECT id,month,category,amount FROM budget ORDER BY id", db)
+    return txs, cats, budgets
+
+
+def _date(value):
+    return value.isoformat() if hasattr(value, "isoformat") else value
+
+
+def _check_expense(db, day, amt, exclude=None, income=0):
+    month = str(_date(day))[:7]
+    def total(typ):
+        q = "SELECT COALESCE(SUM(amount),0) FROM tx WHERE type=? AND strftime('%Y-%m',day)=?"
+        args = [typ, month]
+        if exclude is not None:
+            q += " AND id<>?"
+            args.append(exclude)
+        return db.execute(q, args).fetchone()[0]
+
+    spent, received = total("Chi"), total("Thu")
+    remaining = float(received) + float(income) - float(spent)
+    if float(amt) > remaining:
+        raise ValueError(f"Chi vuot tong thu thang {month}. Con lai: {max(remaining, 0):,.0f}.")
+
+
+def _check_backup(txs):
+    flow = {}
+    for r in txs.to_dict("records"):
+        key = str(_date(r["date"]))[:7]
+        totals = flow.setdefault(key, {"Chi": 0, "Thu": 0})
+        totals[r["type"]] += float(r["amount"])
+    for month, totals in flow.items():
+        if totals["Chi"] > totals["Thu"]:
+            raise ValueError(f"Du lieu co tong chi vuot tong thu thang {month}.")
+
+
+def restore_backup(db, backup):
+    txs, cats, budgets = backup
+    _check_backup(txs)
+    with db:
+        db.execute("DELETE FROM tx")
+        db.execute("DELETE FROM budget")
+        db.execute("DELETE FROM category")
+        for row in cats.to_dict("records"):
+            vals = (row["category"], row["type"])
+            if pd.isna(row["id"]):
+                db.execute("INSERT INTO category(name,type) VALUES(?,?)", vals)
+            else:
+                db.execute("INSERT INTO category(id,name,type) VALUES(?,?,?)", (int(row["id"]), *vals))
+        for row in txs.to_dict("records"):
+            vals = (_date(row["date"]), row["type"], row["category"], row["amount"], row["note"], row["source"], row["created"])
+            if pd.isna(row["id"]):
+                db.execute("INSERT INTO tx(day,type,category,amount,note,source,created) VALUES(?,?,?,?,?,?,?)", vals)
+            else:
+                db.execute("INSERT INTO tx(id,day,type,category,amount,note,source,created) VALUES(?,?,?,?,?,?,?,?)",
+                           (int(row["id"]), *vals))
+        for row in budgets.to_dict("records"):
+            vals = (row["month"], row["category"], row["amount"])
+            if pd.isna(row["id"]):
+                db.execute("INSERT INTO budget(month,category,amount) VALUES(?,?,?)", vals)
+            else:
+                db.execute("INSERT INTO budget(id,month,category,amount) VALUES(?,?,?,?)", (int(row["id"]), *vals))
+
+
+def add_transactions(db, rows, source=""):
+    with db:
+        added = {}
+        received = {}
+        days = {}
+        for _, row in rows.iterrows():
+            day = _date(row["date"])
+            key = str(day)[:7]
+            days[key] = day
+            if row["type"] == "Chi":
+                added[key] = added.get(key, 0) + float(row["amount"])
+            elif row["type"] == "Thu":
+                received[key] = received.get(key, 0) + float(row["amount"])
+        for month, total in added.items():
+            _check_expense(db, days[month], total, income=received.get(month, 0))
+        for _, row in rows.iterrows():
+            db.execute("INSERT INTO category(name,type) VALUES(?,?) ON CONFLICT DO NOTHING", (row["category"], row["type"]))
+            db.execute("INSERT INTO tx(day,type,category,amount,note,source) VALUES(?,?,?,?,?,?)",
+                       (_date(row["date"]), row["type"], row["category"], row["amount"], row["note"], row["source"] or source))
 
 
 def save_tx(db, day, typ, cat, amt, note, src):
-    with db.begin() as c:
-        q = "INSERT INTO tx(user_id,day,type,category,amount,note,source) VALUES(:u,:d,:t,:c,:a,:n,:s)"
-        c.execute(text(q), {"u": uid(), "d": day, "t": typ, "c": cat, "a": amt, "n": note, "s": src})
+    with db:
+        if typ == "Chi":
+            _check_expense(db, day, amt)
+        db.execute("INSERT INTO category(name,type) VALUES(?,?) ON CONFLICT DO NOTHING", (cat, typ))
+        db.execute("INSERT INTO tx(day,type,category,amount,note,source) VALUES(?,?,?,?,?,?)",
+                   (_date(day), typ, cat, amt, note, src))
 
 
 def update_tx(db, tid, day, typ, cat, amt, note):
-    with db.begin() as c:
-        q = "UPDATE tx SET day=:d,type=:t,category=:c,amount=:a,note=:n WHERE id=:i AND user_id=:u"
-        c.execute(text(q), {"i": tid, "u": uid(), "d": day, "t": typ, "c": cat, "a": amt, "n": note})
+    with db:
+        if typ == "Chi":
+            _check_expense(db, day, amt, exclude=tid)
+        db.execute("INSERT INTO category(name,type) VALUES(?,?) ON CONFLICT DO NOTHING", (cat, typ))
+        db.execute("UPDATE tx SET day=?,type=?,category=?,amount=?,note=? WHERE id=?",
+                   (_date(day), typ, cat, amt, note, tid))
 
 
 def del_tx(db, tid):
-    with db.begin() as c:
-        c.execute(text("DELETE FROM tx WHERE id=:i AND user_id=:u"), {"i": tid, "u": uid()})
+    with db:
+        db.execute("DELETE FROM tx WHERE id=?", (tid,))
 
 
 def add_cat(db, name, typ):
-    with db.begin() as c:
-        q = "INSERT INTO category(user_id,name,type) VALUES(:u,:n,:t) ON CONFLICT DO NOTHING"
-        c.execute(text(q), {"u": uid(), "n": name, "t": typ})
+    with db:
+        db.execute("INSERT INTO category(name,type) VALUES(?,?) ON CONFLICT DO NOTHING", (name, typ))
 
 
-def save_budget(db, month, cat, amt):
-    with db.begin() as c:
-        q = "INSERT INTO budget(user_id,month,category,amount) VALUES(:u,:m,:c,:a) ON CONFLICT(user_id,month,category) DO UPDATE SET amount=excluded.amount"
-        c.execute(text(q), {"u": uid(), "m": month, "c": cat, "a": amt})
-
-
-def get_budgets(db, month):
-    with db.connect() as c:
-        q = "SELECT category,amount FROM budget WHERE user_id=:u AND month=:m ORDER BY category"
-        return pd.read_sql(text(q), c, params={"u": uid(), "m": month})
-
-
-def del_budget(db, month, cat):
-    with db.begin() as c:
-        q = "DELETE FROM budget WHERE user_id=:u AND month=:m AND category=:c"
-        c.execute(text(q), {"u": uid(), "m": month, "c": cat})
