@@ -5,6 +5,20 @@ import db
 
 
 class MigrationTests(unittest.TestCase):
+    def test_removes_source_column_from_existing_database(self):
+        conn = sqlite3.connect(":memory:")
+        conn.execute("CREATE TABLE tx(id INTEGER PRIMARY KEY,day DATE,type TEXT,category TEXT,amount NUMERIC,note TEXT,source TEXT,created TEXT)")
+        conn.execute("INSERT INTO tx VALUES(1,'2026-12-01','Thu','Salary',1000,'Pay','old.csv','2026-12-01 10:00:00')")
+        conn.commit()
+
+        db.init_db(conn)
+
+        cols = {r[1] for r in conn.execute("PRAGMA table_info(tx)")}
+        self.assertNotIn("source", cols)
+        self.assertEqual(conn.execute("SELECT id,note,created FROM tx").fetchone(),
+                         (1, "Pay", "2026-12-01 10:00:00"))
+        conn.close()
+
     def test_removes_accounts_but_keeps_existing_data(self):
         conn = sqlite3.connect(":memory:")
         conn.execute("PRAGMA foreign_keys=ON")
@@ -30,6 +44,7 @@ class MigrationTests(unittest.TestCase):
         for table in ("category", "tx", "budget"):
             self.assertNotIn("user_id", {r[1] for r in conn.execute(f"PRAGMA table_info({table})")})
         self.assertEqual(conn.execute("SELECT COUNT(*) FROM tx").fetchone()[0], 2)
+        self.assertNotIn("source", {r[1] for r in conn.execute("PRAGMA table_info(tx)")})
         self.assertEqual(conn.execute("SELECT COUNT(*) FROM category WHERE name='Food'").fetchone()[0], 1)
         self.assertEqual(conn.execute("SELECT amount FROM budget WHERE month='2026-12' AND category='Food'").fetchone()[0], 700)
         conn.close()

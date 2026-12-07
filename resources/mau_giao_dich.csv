@@ -1,1 +1,8 @@
-﻿date,type,category,amount,note,source
+﻿date,type,category,amount,note
+2026-12-01,Thu,Lương,18000000,Luong thang
+2026-12-02,Chi,Nhà ở,5000000,Tien thue nha
+2026-12-04,Chi,Ăn uống,1100000,An uong
+2026-12-07,Chi,Di chuyển,380000,Do xang
+2026-12-10,Chi,Hóa đơn,680000,Dien nuoc
+2026-12-15,Chi,Mua sắm,950000,Do dung
+2026-12-22,Chi,Giải trí,500000,Di choi

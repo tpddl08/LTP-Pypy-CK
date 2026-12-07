@@ -13,8 +13,8 @@ class BackupTests(unittest.TestCase):
         self.conn = sqlite3.connect(":memory:")
         db.init_db(self.conn)
         db.add_cat(self.conn, "Coffee", "Chi")
-        db.save_tx(self.conn, "2026-12-01", "Thu", "Salary", 300000, "Pay", "pay.csv")
-        db.save_tx(self.conn, "2026-12-01", "Chi", "Coffee", 45000, "Latte", "bank.csv")
+        db.save_tx(self.conn, "2026-12-01", "Thu", "Salary", 300000, "Pay")
+        db.save_tx(self.conn, "2026-12-01", "Chi", "Coffee", 45000, "Latte")
 
     def tearDown(self):
         self.conn.close()
@@ -31,14 +31,14 @@ class BackupTests(unittest.TestCase):
         self.assertIn("Coffee", backup[1]["category"].tolist())
         self.assertEqual(len(backup[2]), 0)
 
-        db.save_tx(self.conn, "2026-12-02", "Chi", "Other", 1000, "extra", "manual")
+        db.save_tx(self.conn, "2026-12-02", "Chi", "Other", 1000, "extra")
         db.restore_backup(self.conn, backup)
 
         self.assertEqual(len(db.get_data(self.conn)), 2)
         self.assertIn("Coffee", db.get_data(self.conn, "category", "Chi"))
         self.assertNotIn("Other", db.get_data(self.conn, "category", "Chi"))
-        saved = self.conn.execute("SELECT source,note FROM tx WHERE category='Coffee'").fetchone()
-        self.assertEqual(saved, ("bank.csv", "Latte"))
+        saved = self.conn.execute("SELECT note FROM tx WHERE category='Coffee'").fetchone()
+        self.assertEqual(saved, ("Latte",))
 
 
 if __name__ == "__main__":

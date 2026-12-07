@@ -6,16 +6,12 @@ import pandas as pd
 import streamlit as st
 
 
-@st.cache_resource
 def get_engine():
-    default = Path(__file__).resolve().with_name("database.db")
-    path = Path(os.getenv("SQLITE_PATH", str(default))).expanduser().resolve()
-    path.parent.mkdir(parents=True, exist_ok=True)
-    db = sqlite3.connect(path, check_same_thread=False)
-    db.execute("PRAGMA foreign_keys=ON")
-    db.execute("PRAGMA busy_timeout=5000")
-    db.execute("PRAGMA journal_mode=DELETE")
-    return db
+    if "db" not in st.session_state:
+        conn = sqlite3.connect(":memory:", check_same_thread=False)
+        conn.execute("PRAGMA foreign_keys=ON")
+        st.session_state.db = conn
+    return st.session_state.db
 
 
 def _has_table(db, name):
@@ -37,17 +33,16 @@ def _migrate_single_user(db):
         if _has_table(db, "tx"):
             cols = _cols(db, "tx")
             note = "note" if "note" in cols else "''"
-            source = "source" if "source" in cols else "''"
             created = "created" if "created" in cols else "CURRENT_TIMESTAMP"
-            txs = db.execute(f"SELECT id,day,type,category,amount,{note},{source},{created} FROM tx").fetchall()
+            txs = db.execute(f"SELECT id,day,type,category,amount,{note},{created} FROM tx").fetchall()
         if _has_table(db, "budget"):
             budgets = db.execute("SELECT MIN(id),month,category,SUM(amount) FROM budget GROUP BY month,category").fetchall()
 
         db.execute("CREATE TABLE category_new (id INTEGER PRIMARY KEY, name TEXT NOT NULL, type TEXT NOT NULL CHECK(type IN ('Thu','Chi')), UNIQUE(name,type))")
-        db.execute("CREATE TABLE tx_new (id INTEGER PRIMARY KEY, day DATE NOT NULL, type TEXT NOT NULL CHECK(type IN ('Thu','Chi')), category TEXT NOT NULL, amount NUMERIC NOT NULL CHECK(amount > 0), note TEXT DEFAULT '', source TEXT DEFAULT '', created TEXT DEFAULT CURRENT_TIMESTAMP)")
+        db.execute("CREATE TABLE tx_new (id INTEGER PRIMARY KEY, day DATE NOT NULL, type TEXT NOT NULL CHECK(type IN ('Thu','Chi')), category TEXT NOT NULL, amount NUMERIC NOT NULL CHECK(amount > 0), note TEXT DEFAULT '', created TEXT DEFAULT CURRENT_TIMESTAMP)")
         db.execute("CREATE TABLE budget_new (id INTEGER PRIMARY KEY, month TEXT NOT NULL, category TEXT NOT NULL, amount NUMERIC NOT NULL CHECK(amount > 0), UNIQUE(month,category))")
         db.executemany("INSERT INTO category_new(id,name,type) VALUES(?,?,?)", cats)
-        db.executemany("INSERT INTO tx_new(id,day,type,category,amount,note,source,created) VALUES(?,?,?,?,?,?,?,?)", txs)
+        db.executemany("INSERT INTO tx_new(id,day,type,category,amount,note,created) VALUES(?,?,?,?,?,?,?)", txs)
         db.executemany("INSERT INTO budget_new(id,month,category,amount) VALUES(?,?,?,?)", budgets)
 
         for name in ("tx", "budget", "category", "users"):
@@ -69,9 +64,16 @@ def init_db(db):
     else:
         with db:
             db.execute("CREATE TABLE IF NOT EXISTS category (id INTEGER PRIMARY KEY, name TEXT NOT NULL, type TEXT NOT NULL CHECK(type IN ('Thu','Chi')), UNIQUE(name,type))")
-            db.execute("CREATE TABLE IF NOT EXISTS tx (id INTEGER PRIMARY KEY, day DATE NOT NULL, type TEXT NOT NULL CHECK(type IN ('Thu','Chi')), category TEXT NOT NULL, amount NUMERIC NOT NULL CHECK(amount > 0), note TEXT DEFAULT '', source TEXT DEFAULT '', created TEXT DEFAULT CURRENT_TIMESTAMP)")
+            db.execute("CREATE TABLE IF NOT EXISTS tx (id INTEGER PRIMARY KEY, day DATE NOT NULL, type TEXT NOT NULL CHECK(type IN ('Thu','Chi')), category TEXT NOT NULL, amount NUMERIC NOT NULL CHECK(amount > 0), note TEXT DEFAULT '', created TEXT DEFAULT CURRENT_TIMESTAMP)")
             db.execute("CREATE TABLE IF NOT EXISTS budget (id INTEGER PRIMARY KEY, month TEXT NOT NULL, category TEXT NOT NULL, amount NUMERIC NOT NULL CHECK(amount > 0), UNIQUE(month,category))")
             db.execute("CREATE INDEX IF NOT EXISTS tx_day ON tx(day)")
+        if "source" in _cols(db, "tx"):
+            with db:
+                db.execute("CREATE TABLE tx_new (id INTEGER PRIMARY KEY, day DATE NOT NULL, type TEXT NOT NULL CHECK(type IN ('Thu','Chi')), category TEXT NOT NULL, amount NUMERIC NOT NULL CHECK(amount > 0), note TEXT DEFAULT '', created TEXT DEFAULT CURRENT_TIMESTAMP)")
+                db.execute("INSERT INTO tx_new(id,day,type,category,amount,note,created) SELECT id,day,type,category,amount,note,created FROM tx")
+                db.execute("DROP TABLE tx")
+                db.execute("ALTER TABLE tx_new RENAME TO tx")
+                db.execute("CREATE INDEX IF NOT EXISTS tx_day ON tx(day)")
     seed_categories(db)
 
 
@@ -87,7 +89,7 @@ def seed_categories(db):
 def get_data(db, table="tx", typ=None):
     if table == "category":
         return pd.read_sql("SELECT name FROM category WHERE type=? ORDER BY name", db, params=(typ,))["name"].tolist()
-    q = "SELECT id,day AS date,type,category,amount,note,source FROM tx ORDER BY day DESC,id DESC"
+    q = "SELECT id,day AS date,type,category,amount,note FROM tx ORDER BY day DESC,id DESC"
     df = pd.read_sql(q, db)
     if not df.empty:
         df["date"] = pd.to_datetime(df["date"], errors="coerce")
@@ -101,7 +103,7 @@ def get_months(db):
 
 
 def get_backup(db):
-    txs = pd.read_sql("SELECT id,day AS date,type,category,amount,note,source,created FROM tx ORDER BY id", db)
+    txs = pd.read_sql("SELECT id,day AS date,type,category,amount,note,created FROM tx ORDER BY id", db)
     cats = pd.read_sql("SELECT id,name AS category,type FROM category ORDER BY id", db)
     budgets = pd.read_sql("SELECT id,month,category,amount FROM budget ORDER BY id", db)
     return txs, cats, budgets
@@ -152,11 +154,11 @@ def restore_backup(db, backup):
             else:
                 db.execute("INSERT INTO category(id,name,type) VALUES(?,?,?)", (int(row["id"]), *vals))
         for row in txs.to_dict("records"):
-            vals = (_date(row["date"]), row["type"], row["category"], row["amount"], row["note"], row["source"], row["created"])
+            vals = (_date(row["date"]), row["type"], row["category"], row["amount"], row["note"], row["created"])
             if pd.isna(row["id"]):
-                db.execute("INSERT INTO tx(day,type,category,amount,note,source,created) VALUES(?,?,?,?,?,?,?)", vals)
+                db.execute("INSERT INTO tx(day,type,category,amount,note,created) VALUES(?,?,?,?,?,?)", vals)
             else:
-                db.execute("INSERT INTO tx(id,day,type,category,amount,note,source,created) VALUES(?,?,?,?,?,?,?,?)",
+                db.execute("INSERT INTO tx(id,day,type,category,amount,note,created) VALUES(?,?,?,?,?,?,?)",
                            (int(row["id"]), *vals))
         for row in budgets.to_dict("records"):
             vals = (row["month"], row["category"], row["amount"])
@@ -166,7 +168,7 @@ def restore_backup(db, backup):
                 db.execute("INSERT INTO budget(id,month,category,amount) VALUES(?,?,?,?)", (int(row["id"]), *vals))
 
 
-def add_transactions(db, rows, source=""):
+def add_transactions(db, rows):
     with db:
         added = {}
         received = {}
@@ -183,17 +185,17 @@ def add_transactions(db, rows, source=""):
             _check_expense(db, days[month], total, income=received.get(month, 0))
         for _, row in rows.iterrows():
             db.execute("INSERT INTO category(name,type) VALUES(?,?) ON CONFLICT DO NOTHING", (row["category"], row["type"]))
-            db.execute("INSERT INTO tx(day,type,category,amount,note,source) VALUES(?,?,?,?,?,?)",
-                       (_date(row["date"]), row["type"], row["category"], row["amount"], row["note"], row["source"] or source))
+            db.execute("INSERT INTO tx(day,type,category,amount,note) VALUES(?,?,?,?,?)",
+                       (_date(row["date"]), row["type"], row["category"], row["amount"], row["note"]))
 
 
-def save_tx(db, day, typ, cat, amt, note, src):
+def save_tx(db, day, typ, cat, amt, note):
     with db:
         if typ == "Chi":
             _check_expense(db, day, amt)
         db.execute("INSERT INTO category(name,type) VALUES(?,?) ON CONFLICT DO NOTHING", (cat, typ))
-        db.execute("INSERT INTO tx(day,type,category,amount,note,source) VALUES(?,?,?,?,?,?)",
-                   (_date(day), typ, cat, amt, note, src))
+        db.execute("INSERT INTO tx(day,type,category,amount,note) VALUES(?,?,?,?,?)",
+                   (_date(day), typ, cat, amt, note))
 
 
 def update_tx(db, tid, day, typ, cat, amt, note):

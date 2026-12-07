@@ -20,6 +20,7 @@ class CsvTests(unittest.TestCase):
         self.assertEqual(clean.loc[0, "type"], "Chi")
         self.assertEqual(clean.loc[0, "amount"], 1500)
         self.assertEqual(clean.loc[0, "note"], "lunch")
+        self.assertNotIn("source", clean.columns)
 
     def test_missing_required_column(self):
         with self.assertRaises(ValueError):

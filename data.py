@@ -4,7 +4,7 @@ import pandas as pd
 
 
 BACKUP_COLS = ["record_type", "id", "date", "type", "category", "amount",
-               "note", "source", "created", "month"]
+               "note", "created", "month"]
 
 
 def clean_csv(df):
@@ -13,9 +13,8 @@ def clean_csv(df):
     need = {"date", "type", "category", "amount"}
     if not need.issubset(df.columns):
         raise ValueError("Thiếu cột bắt buộc: date,type,category,amount")
-    for col in ("note", "source"):
-        if col not in df:
-            df[col] = ""
+    if "note" not in df:
+        df["note"] = ""
 
     df["date"] = pd.to_datetime(df["date"], errors="coerce").dt.date
     df["type"] = df["type"].astype(str).str.strip().str.lower().map(
@@ -23,9 +22,8 @@ def clean_csv(df):
     df["category"] = df["category"].fillna("").astype(str).str.strip()
     df["amount"] = pd.to_numeric(df["amount"].astype(str).str.replace(",", "", regex=False), errors="coerce")
     df["note"] = df["note"].fillna("").astype(str).str.strip()
-    df["source"] = df["source"].fillna("").astype(str).str.strip()
     ok = df["date"].notna() & df["type"].notna() & df["category"].ne("") & df["amount"].gt(0)
-    out = df.loc[ok, ["date", "type", "category", "amount", "note", "source"]].reset_index(drop=True)
+    out = df.loc[ok, ["date", "type", "category", "amount", "note"]].reset_index(drop=True)
     return out, len(df) - len(out)
 
 
@@ -84,7 +82,6 @@ def clean_backup(df):
                 txs.append({"id": get_id(row, tx_ids), "date": day.date(), "type": typ,
                             "category": cat, "amount": float(amount),
                             "note": "" if pd.isna(row.get("note")) else str(row.get("note")),
-                            "source": "" if pd.isna(row.get("source")) else str(row.get("source")),
                             "created": created})
 
             elif kind == "category":
@@ -131,7 +128,7 @@ def clean_backup(df):
 
     return (
         (
-            pd.DataFrame(txs, columns=["id", "date", "type", "category", "amount", "note", "source", "created"]),
+            pd.DataFrame(txs, columns=["id", "date", "type", "category", "amount", "note", "created"]),
             pd.DataFrame(cats, columns=["id", "category", "type"]),
             pd.DataFrame(budgets, columns=["id", "month", "category", "amount"]),
         ),

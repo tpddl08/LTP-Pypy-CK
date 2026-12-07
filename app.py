@@ -84,7 +84,7 @@ with tab1:
     a, b, c = st.columns(3)
     a.metric("Tổng thu", fmt(income))
     b.metric("Tổng chi", fmt(expense))
-    c.metric("Số dư ngân sách", fmt(balance), delta=fmt(balance))
+    c.metric("Số dư ngân sách", fmt(balance))
 
     if dm.empty:
         st.info("Chưa có giao dịch trong tháng. Thêm giao dịch hoặc nhập CSV ở tab Giao dịch/Dữ liệu!")
@@ -142,7 +142,7 @@ with tab2:
                 st.error("Nhập số tiền lớn hơn 0 và chọn danh mục.")
             else:
                 try:
-                    save_tx(db, day, typ, cat, amt, note, "Nhập tay")
+                    save_tx(db, day, typ, cat, amt, note)
                     st.session_state.tx_n = n + 1
                     st.rerun()
                 except ValueError as e:
@@ -165,7 +165,7 @@ with tab2:
         if q:
             view = view[view["category"].str.contains(q, case=False, na=False) |
                         view["note"].str.contains(q, case=False, na=False)]
-        st.dataframe(view[["id", "date", "type", "category", "amount", "note", "source"]],
+        st.dataframe(view[["id", "date", "type", "category", "amount", "note"]],
                      use_container_width=True, hide_index=True)
         
         ids = view["id"].tolist()
@@ -243,7 +243,7 @@ with tab3:
                 st.dataframe(clean, use_container_width=True, hide_index=True)
                 if st.button("Thêm các giao dịch hợp lệ", disabled=clean.empty):
                     try:
-                        add_transactions(db, clean, file.name)
+                        add_transactions(db, clean)
                         st.success(f"Đã nhập {len(clean)} giao dịch.")
                         st.rerun()
                     except ValueError as e:
