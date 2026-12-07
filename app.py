@@ -228,15 +228,13 @@ with tab3:
                 if bad:
                     st.error("Có dòng sai định dạng hoặc thiếu danh mục. Không khôi phục để tránh mất dữ liệu.")
                 else:
-                    st.warning("Khôi phục sẽ thay thế toàn bộ dữ liệu đang lưu trong database.db.")
-                    ok = st.checkbox("Tôi xác nhận muốn thay thế dữ liệu hiện tại", key=f"restore_{file.name}")
-                    if st.button("Khôi phục bản sao lưu", disabled=not ok):
-                        try:
-                            restore_backup(db, backup)
-                            st.success("Đã khôi phục đầy đủ dữ liệu.")
-                            st.rerun()
-                        except ValueError as e:
-                            st.error(str(e))
+                    st.button("Khôi phục bản sao lưu")
+                    try:
+                        restore_backup(db, backup)
+                        st.success("Đã khôi phục đầy đủ dữ liệu.")
+                        st.rerun()
+                    except ValueError as e:
+                        st.error(str(e))
             else:
                 clean, bad = clean_csv(raw)
                 st.write(f"CSV giao dịch: {len(clean)} dòng hợp lệ, {bad} dòng lỗi.")
