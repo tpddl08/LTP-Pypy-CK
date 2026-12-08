@@ -90,21 +90,80 @@ with tab1:
         st.info("Chưa có giao dịch trong tháng. Thêm giao dịch hoặc nhập CSV ở tab Giao dịch/Dữ liệu!")
     else:
         left, right = st.columns(2)
-        by_cat = dm[dm["type"] == "Chi"].groupby("category", as_index=False)["amount"].sum()
+        by_cat = (
+            dm[dm["type"] == "Chi"]
+            .groupby("category", as_index=False)["amount"]
+            .sum()
+            .sort_values("amount", ascending=False)
+        )
         if not by_cat.empty:
-            left.plotly_chart(px.pie(by_cat, names="category", values="amount", hole=0.45,
-                                    title="Cơ cấu chi tiêu theo danh mục"), use_container_width=True)
-            
-        daily = dm.groupby(["date", "type"], as_index=False)["amount"].sum()
-        right.plotly_chart(px.line(daily, x="date", y="amount", color="type", markers=True,
-                                    title="Thu chi theo ngày"), use_container_width=True)
+            fig_pie = px.pie(
+                by_cat, names="category", values="amount", hole=0.45,
+                title="Cơ cấu chi tiêu theo danh mục",
+                color_discrete_sequence=px.colors.qualitative.Set2,
+            )
+            fig_pie.update_traces(
+                textposition="inside", textinfo="percent",
+                hovertemplate="%{label}<br>Số tiền: %{value:,.0f} ₫ (%{percent})<extra></extra>",
+            )
+            fig_pie.update_layout(margin=dict(t=50, b=20, l=20, r=20), legend_title_text="Danh mục")
+            left.plotly_chart(fig_pie, width="stretch")
+        else:
+            left.info("Chưa có khoản chi trong tháng này.")
 
-    if not df.empty:
-        trend = (df.assign(month=df["date"].astype(str).str[:7])
-                   .query("type == 'Chi'").groupby("month", as_index=False)["amount"].sum().tail(12))
-        if not trend.empty:
-            st.plotly_chart(px.bar(trend, x="month", y="amount", title="Xu hướng chi tiêu 12 tháng gần nhất",
-                labels={"month": "Tháng", "amount": "Chi tiêu (₫)"}), use_container_width=True)
+        daily = (
+            dm.dropna(subset=["date"])
+            .groupby(["date", "type"], as_index=False)["amount"]
+            .sum()
+            .sort_values("date")
+        )
+        if not daily.empty:
+            daily["ngay"] = daily["date"].dt.strftime("%d/%m")
+            day_order = daily["ngay"].drop_duplicates().tolist()
+            fig_daily = px.bar(
+                daily, x="ngay", y="amount", color="type", barmode="group",
+                title="Thu chi theo ngày",
+                labels={"ngay": "Ngày", "amount": "Số tiền (₫)", "type": "Loại"},
+                color_discrete_map={"Thu": "#287C6E", "Chi": "#E05A47"},
+                category_orders={"ngay": day_order, "type": ["Thu", "Chi"]},
+            )
+            fig_daily.update_traces(
+                hovertemplate="%{fullData.name}<br>Ngày %{x}: %{y:,.0f} ₫<extra></extra>"
+            )
+            fig_daily.update_layout(
+                xaxis_type="category", yaxis_tickformat=",.0f",
+                margin=dict(t=50, b=20, l=20, r=20), legend_title_text="",
+            )
+            right.plotly_chart(fig_daily, width="stretch")
+
+    valid_df = df.dropna(subset=["date"]).copy()
+    if not valid_df.empty:
+        valid_df["month"] = valid_df["date"].dt.strftime("%Y-%m")
+        months_12 = sorted(valid_df["month"].unique())[-12:]
+        trend = (
+            valid_df[valid_df["type"] == "Chi"]
+            .groupby("month")["amount"]
+            .sum()
+            .reindex(months_12, fill_value=0)
+            .reset_index()
+        )
+        if trend["amount"].sum() > 0:
+            fig_trend = px.bar(
+                trend, x="month", y="amount",
+                title="Xu hướng chi tiêu 12 tháng gần nhất",
+                labels={"month": "Tháng", "amount": "Chi tiêu (₫)"},
+                color_discrete_sequence=["#287C6E"],
+            )
+            fig_trend.update_traces(
+                texttemplate="%{y:,.0f} ₫", textposition="outside", cliponaxis=False,
+                hovertemplate="Tháng %{x}<br>Chi tiêu: %{y:,.0f} ₫<extra></extra>",
+            )
+            fig_trend.update_layout(
+                xaxis_type="category", yaxis_tickformat=",.0f", bargap=0.4,
+                uniformtext_minsize=9, uniformtext_mode="hide",
+                margin=dict(t=60, b=20, l=20, r=20),
+            )
+            st.plotly_chart(fig_trend, width="stretch")
         
         if income > 0 or expense > 0:
             st.subheader("Tiến độ ngân sách")
