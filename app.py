@@ -68,6 +68,18 @@ def in_month(data, month, typ=None):
     return rows[rows["type"] == typ] if typ else rows
 
 
+def month_progress(month, today):
+    year, month_number = (int(part) for part in month.split("-"))
+    days = calendar.monthrange(year, month_number)[1]
+    if (year, month_number) < (today.year, today.month):
+        elapsed = days
+    elif (year, month_number) == (today.year, today.month):
+        elapsed = today.day
+    else:
+        elapsed = 0
+    return elapsed, days
+
+
 def parse_chat_amount(raw, unit):
     raw = raw.strip()
     if re.fullmatch(r"\d{1,3}(?:[.,]\d{3})+", raw):
@@ -116,11 +128,10 @@ with tab1:
     c.metric("Số dư ngân sách", fmt(balance))
 
     st.subheader("Dự báo cuối tháng")
-    elapsed = max(today.day, 1)
-    days = calendar.monthrange(today.year, today.month)[1]
-    projected = expense / elapsed * days
+    elapsed, days = month_progress(month, today)
+    projected = expense / elapsed * days if elapsed else 0
     cols = st.columns(3)
-    cols[0].metric("Chi trung bình/ngày", fmt(expense / elapsed))
+    cols[0].metric("Chi trung bình/ngày", fmt(expense / elapsed if elapsed else 0))
     cols[1].metric("Dự báo chi tháng", fmt(projected))
     cols[2].metric("Số dư dự báo", fmt(income - projected), delta="Có nguy cơ thâm hụt" if projected > income else "Trong khả năng hiện tại", delta_color="inverse" if projected > income else "normal")
     with st.expander("Quy đổi chi tiêu thành giờ làm"):
@@ -263,7 +274,8 @@ with tab5:
                 advice.append(("info", f"**{top_cat}** là khoản chi lớn nhất, chiếm **{share:.0%}** tổng chi ({fmt(top_amount)}). Đây là danh mục nên xem lại đầu tiên nếu muốn giảm chi."))
 
         if month == month_now and today.day > 1:
-            projected_expense = expense / today.day * calendar.monthrange(today.year, today.month)[1]
+            elapsed, days = month_progress(month, today)
+            projected_expense = expense / elapsed * days
             if projected_expense > income and income > 0:
                 advice.append(("error", f"Theo nhịp hiện tại, chi tiêu cuối tháng có thể đạt **{fmt(projected_expense)}**, cao hơn thu nhập. Hạn chế chi tùy ý trong những ngày còn lại."))
 
