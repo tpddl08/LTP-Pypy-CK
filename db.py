@@ -7,10 +7,19 @@ import streamlit as st
 
 
 def get_engine():
-    if "db" not in st.session_state:
-        conn = sqlite3.connect(":memory:", check_same_thread=False)
+    db_path = Path(os.environ.get("SQLITE_PATH", Path(__file__).resolve().parent / "database.db")).resolve()
+    db_path.parent.mkdir(parents=True, exist_ok=True)
+    if st.session_state.get("db_path") != str(db_path):
+        previous = st.session_state.get("db")
+        if previous is not None:
+            filename = previous.execute("PRAGMA database_list").fetchone()[2]
+            if not filename:
+                st.session_state.legacy_memory_db = previous
+        conn = sqlite3.connect(str(db_path), check_same_thread=False)
         conn.execute("PRAGMA foreign_keys=ON")
+        conn.execute("PRAGMA journal_mode=WAL")
         st.session_state.db = conn
+        st.session_state.db_path = str(db_path)
     return st.session_state.db
 
 
@@ -75,6 +84,16 @@ def init_db(db):
                 db.execute("ALTER TABLE tx_new RENAME TO tx")
                 db.execute("CREATE INDEX IF NOT EXISTS tx_day ON tx(day)")
     seed_categories(db)
+    legacy = st.session_state.pop("legacy_memory_db", None)
+    if legacy is not None:
+        with db:
+            for row in legacy.execute("SELECT name,type FROM category"):
+                db.execute("INSERT OR IGNORE INTO category(name,type) VALUES(?,?)", row)
+            for row in legacy.execute("SELECT day,type,category,amount,note,created FROM tx"):
+                db.execute("INSERT INTO tx(day,type,category,amount,note,created) VALUES(?,?,?,?,?,?)", row)
+            for row in legacy.execute("SELECT month,category,amount FROM budget"):
+                db.execute("INSERT INTO budget(month,category,amount) VALUES(?,?,?) ON CONFLICT(month,category) DO UPDATE SET amount=excluded.amount", row)
+        legacy.close()
 
 
 def seed_categories(db):
@@ -126,7 +145,10 @@ def _check_expense(db, day, amt, exclude=None, income=0):
     spent, received = total("Chi"), total("Thu")
     remaining = float(received) + float(income) - float(spent)
     if float(amt) > remaining:
-        raise ValueError(f"Chi vuot tong thu thang {month}. Con lai: {max(remaining, 0):,.0f}.")
+        raise ValueError(
+            f"Khoản chi vượt tổng thu trong tháng {month}. "
+            f"Số tiền còn lại: {max(remaining, 0):,.0f} ₫."
+        )
 
 
 def _check_backup(txs):
@@ -137,7 +159,7 @@ def _check_backup(txs):
         totals[r["type"]] += float(r["amount"])
     for month, totals in flow.items():
         if totals["Chi"] > totals["Thu"]:
-            raise ValueError(f"Du lieu co tong chi vuot tong thu thang {month}.")
+            raise ValueError(f"Dữ liệu có tổng chi vượt tổng thu trong tháng {month}.")
 
 
 def restore_backup(db, backup):

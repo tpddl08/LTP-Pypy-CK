@@ -1,5 +1,6 @@
 import re
-from datetime import date
+import calendar
+from datetime import date, datetime
 
 import pandas as pd
 import plotly.express as px
@@ -67,12 +68,40 @@ def in_month(data, month, typ=None):
     return rows[rows["type"] == typ] if typ else rows
 
 
+def parse_chat_amount(raw, unit):
+    raw = raw.strip()
+    if re.fullmatch(r"\d{1,3}(?:[.,]\d{3})+", raw):
+        number = float(re.sub(r"[.,]", "", raw))
+    else:
+        number = float(raw.replace(",", "."))
+    unit = (unit or "").lower()
+    multiplier = 1_000_000 if unit in ("tr", "triệu") else 1_000 if unit in ("k", "nghìn", "ngàn", "ngan") else 1
+    return round(number * multiplier)
+
+
+def infer_chat_type(label):
+    text = label.lower()
+    incoming = ("lương", "nhận", "được trả", "thu được", "bán được", "bán hàng", "hoàn tiền", "refund", "thưởng", "lãi", "cổ tức", "cho thuê", "thu nhập")
+    outgoing = ("mua", "ăn", "uống", "đổ", "trả", "thanh toán", "đóng", "nạp", "chi", "tiền thuê", "vé", "xăng", "cước", "phí")
+    is_incoming = any(word in text for word in incoming) or bool(re.search(r"\bthu\b", text))
+    is_outgoing = any(word in text for word in outgoing)
+    return "Thu" if is_incoming and not is_outgoing else "Chi"
+
+
+def infer_chat_category(label, typ):
+    text = label.lower()
+    if typ == "Thu":
+        return next((cat for key, cat in (("lương", "Lương"), ("thưởng", "Thưởng"), ("đầu tư", "Đầu tư"), ("lãi", "Đầu tư")) if key in text), "Thu nhập khác")
+    hints = [("ăn", "Ăn uống"), ("uống", "Ăn uống"), ("cà phê", "Ăn uống"), ("xăng", "Di chuyển"), ("xe", "Di chuyển"), ("vé", "Di chuyển"), ("sách", "Mua sắm"), ("mua", "Mua sắm"), ("thuê", "Nhà ở"), ("điện", "Hóa đơn"), ("nước", "Hóa đơn"), ("hóa đơn", "Hóa đơn"), ("thuốc", "Y tế"), ("khám", "Y tế"), ("phim", "Giải trí")]
+    return next((cat for key, cat in hints if key in text), "Khác")
+
+
 df = get_data(db)
 months = get_months(db)
 today = date.today()
 month_now = today.strftime("%Y-%m")
 month = st.selectbox("Tháng xem", months or [month_now], index=0)
-tab1, tab2, tab3 = st.tabs(["Tổng quan", "Giao dịch", "Dữ liệu"])
+tab1, tab2, tab3, tab4, tab5 = st.tabs(["Tổng quan", "Giao dịch", "Nhập nhanh & sự kiện", "Dữ liệu", "Cố vấn tài chính"])
 
 
 with tab1:
@@ -85,6 +114,40 @@ with tab1:
     a.metric("Tổng thu", fmt(income))
     b.metric("Tổng chi", fmt(expense))
     c.metric("Số dư ngân sách", fmt(balance))
+
+    st.subheader("Dự báo cuối tháng")
+    elapsed = max(today.day, 1)
+    days = calendar.monthrange(today.year, today.month)[1]
+    projected = expense / elapsed * days
+    cols = st.columns(3)
+    cols[0].metric("Chi trung bình/ngày", fmt(expense / elapsed))
+    cols[1].metric("Dự báo chi tháng", fmt(projected))
+    cols[2].metric("Số dư dự báo", fmt(income - projected), delta="Có nguy cơ thâm hụt" if projected > income else "Trong khả năng hiện tại", delta_color="inverse" if projected > income else "normal")
+    with st.expander("Quy đổi chi tiêu thành giờ làm"):
+        hourly_income = st.number_input("Thu nhập mỗi giờ (₫)", min_value=0, step=10000, key="hourly_income")
+        if hourly_income:
+            st.write(f"Chi tiêu tháng tương đương **{expense / hourly_income:.1f} giờ làm việc**.")
+
+    st.subheader("Ngân sách theo danh mục")
+    budget_cats = get_data(db, "category", "Chi")
+    if budget_cats:
+        with st.form("budget_form"):
+            bc = st.selectbox("Danh mục ngân sách", budget_cats)
+            ba = st.number_input("Hạn mức tháng (₫)", min_value=0, step=100000)
+            if st.form_submit_button("Lưu hạn mức") and ba > 0:
+                with db:
+                    db.execute("INSERT INTO budget(month,category,amount) VALUES(?,?,?) ON CONFLICT(month,category) DO UPDATE SET amount=excluded.amount", (month, bc, ba))
+                st.rerun()
+        budgets = pd.read_sql("SELECT category,amount FROM budget WHERE month=? ORDER BY category", db, params=(month,))
+        for _, budget in budgets.iterrows():
+            spent_cat = dm.loc[(dm["type"] == "Chi") & (dm["category"] == budget["category"]), "amount"].sum()
+            ratio = spent_cat / budget["amount"]
+            st.write(f"**{budget['category']}** · {fmt(spent_cat)} / {fmt(budget['amount'])}")
+            st.progress(min(float(ratio), 1.0))
+            if ratio >= 1:
+                st.error(f"Đã vượt 100% ngân sách {budget['category']}.")
+            elif ratio >= .8:
+                st.warning(f"Đã dùng {ratio:.0%} ngân sách {budget['category']}.")
 
     if dm.empty:
         st.info("Chưa có giao dịch trong tháng. Thêm giao dịch hoặc nhập CSV ở tab Giao dịch/Dữ liệu!")
@@ -170,6 +233,66 @@ with tab1:
             ratio = min(expense / income, 1.0) if income else 1.0
             st.write(f"Đã chi: {fmt(expense)} / {fmt(income)}")
             st.progress(ratio)
+
+with tab5:
+    st.subheader(f"Cố vấn tài chính · {month}")
+    st.caption("Phân tích tự động dựa trên giao dịch và hạn mức bạn đã nhập.")
+    if dm.empty:
+        st.info("Chưa có giao dịch trong tháng này. Hãy thêm thu chi để nhận gợi ý phù hợp.")
+    else:
+        advice = []
+        if income <= 0 and expense > 0:
+            advice.append(("warning", "Chưa ghi nhận khoản thu trong tháng. Kiểm tra xem bạn đã nhập đủ lương hoặc nguồn thu khác chưa; số dư hiện tại có thể chưa phản ánh đầy đủ."))
+        elif expense > income:
+            advice.append(("error", f"Chi tiêu đang cao hơn thu nhập **{fmt(expense - income)}**. Tạm hoãn khoản mua sắm không thiết yếu và kiểm tra các giao dịch lớn trong tháng."))
+        elif income > 0:
+            save_rate = (income - expense) / income
+            if save_rate < .1:
+                advice.append(("warning", f"Bạn còn giữ lại khoảng **{save_rate:.0%}** thu nhập. Thử đặt hạn mức cho danh mục chi lớn nhất và chuyển một khoản tiết kiệm ngay khi nhận thu nhập."))
+            elif save_rate >= .2:
+                advice.append(("success", f"Bạn đang giữ lại **{save_rate:.0%}** thu nhập trong tháng. Có thể chuyển phần dư vào quỹ tiết kiệm hoặc mục tiêu đã đặt."))
+            else:
+                advice.append(("info", f"Bạn đang giữ lại **{save_rate:.0%}** thu nhập. Theo dõi các khoản chi linh hoạt để tăng phần dư nếu đó là mục tiêu của bạn."))
+
+        expenses = dm[dm["type"] == "Chi"]
+        if not expenses.empty and expense > 0:
+            cat_totals = expenses.groupby("category")["amount"].sum().sort_values(ascending=False)
+            top_cat, top_amount = cat_totals.index[0], cat_totals.iloc[0]
+            share = top_amount / expense
+            if share >= .35:
+                advice.append(("info", f"**{top_cat}** là khoản chi lớn nhất, chiếm **{share:.0%}** tổng chi ({fmt(top_amount)}). Đây là danh mục nên xem lại đầu tiên nếu muốn giảm chi."))
+
+        if month == month_now and today.day > 1:
+            projected_expense = expense / today.day * calendar.monthrange(today.year, today.month)[1]
+            if projected_expense > income and income > 0:
+                advice.append(("error", f"Theo nhịp hiện tại, chi tiêu cuối tháng có thể đạt **{fmt(projected_expense)}**, cao hơn thu nhập. Hạn chế chi tùy ý trong những ngày còn lại."))
+
+        budget_rows = pd.read_sql("SELECT category,amount FROM budget WHERE month=?", db, params=(month,))
+        for _, budget in budget_rows.iterrows():
+            spent = expenses.loc[expenses["category"] == budget["category"], "amount"].sum()
+            ratio = spent / budget["amount"]
+            if ratio >= 1:
+                advice.append(("error", f"Ngân sách **{budget['category']}** đã vượt hạn mức {fmt(spent - budget['amount'])}. Tạm dừng chi trong danh mục này hoặc điều chỉnh hạn mức nếu kế hoạch thay đổi."))
+            elif ratio >= .8:
+                advice.append(("warning", f"Ngân sách **{budget['category']}** đã dùng {ratio:.0%}. Còn {fmt(budget['amount'] - spent)} cho phần còn lại của tháng."))
+
+        try:
+            previous_month = (pd.Period(month, freq="M") - 1).strftime("%Y-%m")
+            previous = in_month(df, previous_month)
+            prev_expense = previous.loc[previous["type"] == "Chi", "amount"].sum()
+            if prev_expense > 0:
+                change = (expense - prev_expense) / prev_expense
+                if change >= .2:
+                    advice.append(("warning", f"Tổng chi cao hơn tháng trước **{change:.0%}**. Kiểm tra giao dịch bất thường hoặc chi phí sự kiện."))
+                elif change <= -.2:
+                    advice.append(("success", f"Tổng chi thấp hơn tháng trước **{abs(change):.0%}**. Duy trì các thay đổi đã giúp bạn giảm chi."))
+        except (ValueError, TypeError):
+            pass
+
+        if not advice:
+            advice.append(("success", "Tình hình thu chi đang cân bằng và chưa có hạn mức nào cần chú ý. Tiếp tục ghi nhận giao dịch để theo dõi chính xác."))
+        for level, message in advice:
+            getattr(st, level)(message)
 
 with tab2:
     st.subheader("Giao dịch")
@@ -263,6 +386,78 @@ with tab2:
         st.info("Chưa có giao dịch")
 
 with tab3:
+    st.subheader("Chat-to-Log · nhập nhiều giao dịch")
+    st.caption("Nhập các khoản phân tách bằng dấu phẩy hoặc xuống dòng; ví dụ: Ăn sáng 45k, đổ xăng 60k, mua sách 180k, nhận lương 18 triệu")
+    sentence = st.text_area("Nội dung", key="chat_log")
+    if st.button("Tách giao dịch"):
+        parsed = []
+        failed_parts = []
+        for part in re.split(r"[,;\n]+", sentence):
+            match = re.search(r"(?P<label>.*?)(?P<amount>\d[\d.,]*)\s*(?P<unit>k|nghìn|ngàn|ngan|tr|triệu|đ|đồng)?\s*$", part.strip(), re.I)
+            if not match or not match.group("label").strip():
+                if part.strip():
+                    failed_parts.append(part.strip())
+                continue
+            label = match.group("label").strip()
+            try:
+                amount = parse_chat_amount(match.group("amount"), match.group("unit"))
+            except ValueError:
+                failed_parts.append(part.strip())
+                continue
+            typ = infer_chat_type(label)
+            parsed.append({"Ghi chú": label, "Số tiền": amount, "Danh mục": infer_chat_category(label, typ), "Loại": typ})
+        st.session_state.chat_rows = parsed
+        st.session_state.chat_failed_parts = failed_parts
+    if st.session_state.get("chat_failed_parts"):
+        st.warning("Chưa tách được, vui lòng thêm mô tả và số tiền: " + "; ".join(st.session_state.chat_failed_parts))
+    if st.session_state.get("chat_rows"):
+        st.caption("Loại Thu/Chi được dự đoán từ câu nhập; bạn có thể đổi bằng danh sách chọn.")
+        chat_df = st.data_editor(
+            pd.DataFrame(st.session_state.chat_rows), num_rows="dynamic", hide_index=True, key="chat_editor",
+            column_config={
+                "Loại": st.column_config.SelectboxColumn("Loại", options=["Chi", "Thu"], required=True),
+                "Danh mục": st.column_config.SelectboxColumn("Danh mục", options=sorted(set(get_data(db, "category", "Chi") + get_data(db, "category", "Thu"))), required=True),
+                "Số tiền": st.column_config.NumberColumn("Số tiền (₫)", min_value=1, step=1000, required=True),
+            },
+        )
+        event = st.text_input("Gắn nhãn sự kiện / chuyến đi (không bắt buộc)", placeholder="VD: Đà Lạt 2026")
+        chat_day = st.date_input("Ngày ghi nhận", value=today, key="chat_day")
+        if st.button("Xác nhận và lưu"):
+            records = []
+            for _, row in chat_df.iterrows():
+                if pd.isna(row["Số tiền"]) or float(row["Số tiền"]) <= 0:
+                    st.error("Mỗi giao dịch cần có số tiền lớn hơn 0.")
+                    break
+                note = str(row["Ghi chú"])
+                if event.strip():
+                    note = f"[{event.strip()}] {note}"
+                records.append({"date": chat_day, "type": row["Loại"], "category": str(row["Danh mục"]), "amount": float(row["Số tiền"]), "note": note})
+            if records and len(records) == len(chat_df):
+                try:
+                    add_transactions(db, pd.DataFrame(records))
+                except ValueError as e:
+                    st.error(str(e))
+                else:
+                    st.success(f"Đã lưu {len(records)} giao dịch. Tổng quan và biểu đồ sẽ được tải lại.")
+                    st.session_state.chat_rows = []
+                    st.session_state.chat_failed_parts = []
+                    st.rerun()
+
+    st.subheader("Quét hóa đơn")
+    receipt = st.file_uploader("Tải ảnh hóa đơn để xem và nhập chi tiết", type=["png", "jpg", "jpeg"], key="receipt")
+    if receipt:
+        st.image(receipt, caption="Ảnh hóa đơn đã tải lên", width=500)
+        st.info("OCR chưa được cấu hình trong môi trường này. Bạn có thể dùng khu vực nhập nhanh phía trên để nhập các dòng trên hóa đơn và xác nhận trước khi lưu.")
+
+    st.subheader("Giao dịch gắn sự kiện")
+    events = df[df["note"].fillna("").str.match(r"^\[.+\]")].copy() if not df.empty else df
+    if not events.empty:
+        events["Sự kiện"] = events["note"].str.extract(r"^\[([^\]]+)\]")
+        st.dataframe(events[["date", "type", "category", "amount", "Sự kiện", "note"]], hide_index=True, use_container_width=True)
+    else:
+        st.caption("Các khoản có nhãn sự kiện sẽ xuất hiện riêng ở đây.")
+
+with tab4:
     st.subheader("Sao lưu và khôi phục CSV")
     st.write("Ngân sách được tính lại từ các giao dịch Thu và Chi trong CSV sao lưu.")
     txs, cats, budgets = get_backup(db)
@@ -274,6 +469,15 @@ with tab3:
         use_container_width=True,
     )
     st.download_button("Tải CSV mẫu giao dịch", csv_mau(), "mau_giao_dich.csv", "text/csv")
+    export_xlsx = st.checkbox("Tạo thêm bản Excel (.xlsx)")
+    if export_xlsx:
+        from io import BytesIO
+        output = BytesIO()
+        with pd.ExcelWriter(output, engine="openpyxl") as writer:
+            txs.to_excel(writer, sheet_name="Giao dịch", index=False)
+            cats.to_excel(writer, sheet_name="Danh mục", index=False)
+            budgets.to_excel(writer, sheet_name="Ngân sách", index=False)
+        st.download_button("Xuất Excel", output.getvalue(), "sao_luu_chi_tieu.xlsx", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
 
     file = st.file_uploader("Chọn CSV để nhập hoặc khôi phục", type="csv")
     if file:

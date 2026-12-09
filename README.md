@@ -18,7 +18,7 @@ python -m pip install -r requirements.txt
 streamlit run app.py
 ```
 
-Ứng dụng tự tạo `database.db` nếu chưa có. Tệp database được `.gitignore` bỏ qua để tránh đẩy dữ liệu cá nhân lên Git.
+Ứng dụng tự tạo `database.db` trong thư mục dự án nếu chưa có. Dữ liệu được lưu qua các lần chạy ứng dụng; tệp database được `.gitignore` bỏ qua để tránh đẩy dữ liệu cá nhân lên Git. Khi cập nhật từ phiên bản cũ, ứng dụng sẽ chuyển dữ liệu đang có trong phiên Streamlit sang database này.
 
 ## Lưu database trên server
 
@@ -42,3 +42,16 @@ venv\Scripts\python.exe -m unittest discover -s tests -v
 - Thêm, xem, tìm, lọc, sửa và xóa giao dịch.
 - Nhập/xuất CSV; thống kê theo ngày, tháng và danh mục.
 - Biểu đồ cơ cấu chi tiêu, xu hướng 12 tháng và tiến độ ngân sách.
+- Nhập nhanh nhiều giao dịch từ câu tiếng Việt, rà soát và xác nhận trước khi lưu.
+- Ngân sách theo danh mục với cảnh báo khi đạt 80% và 100%; dự báo chi cuối tháng từ mức chi trung bình/ngày.
+- Quy đổi chi tiêu sang giờ làm theo mức thu nhập giờ cấu hình trong phiên sử dụng.
+- Cố vấn tài chính dựa trên dữ liệu thu chi: cảnh báo thâm hụt, hạn mức gần/vượt, tỷ trọng danh mục lớn và so sánh với tháng trước.
+- Gắn nhãn sự kiện bằng cú pháp `[Tên sự kiện]` trong ghi chú; giao dịch gắn nhãn được liệt kê riêng.
+- Xuất thêm Excel gồm các trang Giao dịch, Danh mục và Ngân sách.
+
+### Giới hạn hiện tại
+
+- Tải ảnh hóa đơn để xem được, nhưng OCR tự động chưa được tích hợp; có thể nhập từng khoản qua Chat-to-Log.
+- Chat-to-Log hiện phân tích mẫu số tiền phổ biến (ví dụ `45k`, `1 triệu`) và gợi ý một số danh mục; cần rà soát trước khi xác nhận.
+- Chat-to-Log nhận diện Thu/Chi dựa trên từ khóa phổ biến; luôn xem lại loại và danh mục trước khi xác nhận.
+- Các ví, chuyển khoản nội bộ, giao dịch định kỳ, vay/nợ, hũ tiết kiệm và cây danh mục cha/con chưa được triển khai trong phiên bản này.
